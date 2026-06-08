@@ -99,6 +99,21 @@ var deleteRootfsArtifactRecord = func(ctx context.Context, artifactID string) er
 
 var ErrNoFailedTemplateReplicas = errors.New("no failed template replicas matched redo request")
 
+// artifactBuildLocks serializes ensureRootfsArtifact callers that target the
+// same artifactID. Without this, two templates submitted in quick succession
+// for the same image spec race on buildRootfsArtifact: both goroutines share
+// the same workDir/storeDir/ext4Path, and one goroutine's defer
+// cleanupIntermediateArtifacts can wipe the ext4 file while the other is
+// still relying on it — the surviving caller then reaches
+// distributeRootfsArtifact with a partial record (ext4_size_bytes=0,
+// download_token=""), cubelet rejects the pull with "invalid size:0", and
+// the template is marked FAILED.
+//
+// The lock is keyed by artifactID (deterministic from image+spec fingerprint)
+// so only racing submits for the same image spec are serialized; different
+// images build in parallel as before.
+var artifactBuildLocks sync.Map // map[string]*sync.Mutex
+
 type dockerInspectImage struct {
 	ID          string            `json:"Id"`
 	RepoDigests []string          `json:"RepoDigests"`
@@ -1094,6 +1109,15 @@ func ensureRootfsArtifact(ctx context.Context, req *types.CreateTemplateFromImag
 	var generatedReq *types.CreateCubeSandboxReq
 	fingerprint := buildTemplateSpecFingerprint(req, source.digest)
 	artifactID := buildArtifactID(fingerprint)
+	// Serialize concurrent builds of the same artifactID. Without this, two
+	// submits of the same image spec race on workDir/storeDir/ext4Path; the
+	// losing goroutine's defer cleanup can wipe the ext4 file while the
+	// winner is still relying on it. See artifactBuildLocks comment for the
+	// full failure mode.
+	muV, _ := artifactBuildLocks.LoadOrStore(artifactID, &sync.Mutex{})
+	mu := muV.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
 	record, wasDeleted, err := findReusableRootfsArtifact(ctx, fingerprint, artifactID)
 	if err == nil && wasDeleted {
 		if restoreErr := restoreRootfsArtifact(ctx, artifactID); restoreErr != nil {
@@ -1634,6 +1658,24 @@ func formatTemplateImageCubeVSContext(in *types.CubeVSContext) string {
 }
 
 func distributeRootfsArtifact(ctx context.Context, req *types.CreateTemplateFromImageReq, generatedReq *types.CreateCubeSandboxReq, artifact *models.RootfsArtifact, templateID, jobID string) ([]*node.Node, int32, int32, int32, error) {
+	// Defense-in-depth: refuse to push a CreateImage to cubelets when the
+	// artifact record is obviously incomplete. Without this guard the call
+	// proceeds with ext4_size_bytes=0 / download_token=""; cubelet then
+	// tries to pull with an empty token against a URL that falls back to
+	// os.Hostname() (buildDownloadURL) and reports "invalid size:0", which
+	// marks the template FAILED and masks the real cause (concurrent build
+	// race; see artifactBuildLocks). Fail here with a clear diagnostic
+	// instead.
+	if artifact == nil {
+		return nil, 0, 0, 0, fmt.Errorf("distributeRootfsArtifact: artifact is nil")
+	}
+	if artifact.Status != ArtifactStatusReady || artifact.Ext4SizeBytes == 0 || strings.TrimSpace(artifact.DownloadToken) == "" || strings.TrimSpace(artifact.MasterNodeIP) == "" {
+		return nil, 0, 0, 0, fmt.Errorf(
+			"artifact %s is not ready for distribution (status=%s size_bytes=%d token_set=%t master_node_ip=%q); template build likely did not complete — check cubemaster logs for buildRootfsArtifact errors",
+			artifact.ArtifactID, artifact.Status, artifact.Ext4SizeBytes,
+			strings.TrimSpace(artifact.DownloadToken) != "", artifact.MasterNodeIP,
+		)
+	}
 	targets, err := resolveTemplateNodes(req.InstanceType, req.DistributionScope)
 	if err != nil {
 		return nil, 0, 0, 0, err
