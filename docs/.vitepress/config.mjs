@@ -122,7 +122,6 @@ export default withMermaid(defineConfig({
               items: [
                 { text: 'Sandbox Lifecycle', link: '/guide/lifecycle' },
                 { text: 'Templates Overview', link: '/guide/templates' },
-                { text: 'Snapshot, Rollback & Clone', link: '/guide/snapshot-rollback-clone' },
                 { text: 'Digital Assistant', link: '/guide/digital-assistant' },
                 { text: 'Performance Benchmark', link: '/guide/performance-benchmark' }
               ]
@@ -136,14 +135,6 @@ export default withMermaid(defineConfig({
               ]
             },
             {
-              text: 'Networking',
-              items: [
-                { text: 'Network Policy', link: '/guide/network-policy' },
-                { text: 'Security Proxy', link: '/guide/security-proxy' },
-                { text: 'Restrict Public Access', link: '/guide/restrict-public-access' }
-              ]
-            },
-            {
               text: 'Operations',
               items: [
                 { text: 'WebUI Dashboard', link: '/guide/webui' },
@@ -151,8 +142,10 @@ export default withMermaid(defineConfig({
                 { text: 'Sandbox Logs', link: '/guide/sandbox-logs' },
                 { text: 'Template Inspection & Request Preview', link: '/guide/template-inspection-and-preview' },
                 { text: 'HTTPS & Domain Resolution', link: '/guide/https-and-domain' },
-                { text: 'Network Hardening', link: '/guide/network-hardening' },
-                { text: 'Authentication', link: '/guide/authentication' }
+                { text: 'Authentication', link: '/guide/authentication' },
+                { text: 'Egress Network Policy', link: '/guide/egress-network-policy' },
+                { text: 'Security Proxy', link: '/guide/security-proxy' },
+                { text: 'Webhook Events', link: '/guide/webhook-events' }
               ]
             },
             {
@@ -248,7 +241,6 @@ export default withMermaid(defineConfig({
               items: [
                 { text: '沙箱生命周期', link: '/zh/guide/lifecycle' },
                 { text: '模板概览', link: '/zh/guide/templates' },
-                { text: '快照、回滚与克隆', link: '/zh/guide/snapshot-rollback-clone' },
                 { text: '数字助手', link: '/zh/guide/digital-assistant' },
                 { text: '性能测试', link: '/zh/guide/performance-benchmark' }
               ]
@@ -262,14 +254,6 @@ export default withMermaid(defineConfig({
               ]
             },
             {
-              text: '网络',
-              items: [
-                { text: '网络策略', link: '/zh/guide/network-policy' },
-                { text: '安全代理', link: '/zh/guide/security-proxy' },
-                { text: '限制公开访问', link: '/zh/guide/restrict-public-access' }
-              ]
-            },
-            {
               text: '安全与运维',
               items: [
                 { text: 'WebUI 控制台', link: '/zh/guide/webui' },
@@ -277,8 +261,10 @@ export default withMermaid(defineConfig({
                 { text: '沙箱日志', link: '/zh/guide/sandbox-logs' },
                 { text: '模板检查与请求预览', link: '/zh/guide/template-inspection-and-preview' },
                 { text: 'HTTPS 证书与域名解析', link: '/zh/guide/https-and-domain' },
-                { text: '网络加固', link: '/zh/guide/network-hardening' },
-                { text: '鉴权', link: '/zh/guide/authentication' }
+                { text: '鉴权', link: '/zh/guide/authentication' },
+                { text: '出网网络策略', link: '/zh/guide/egress-network-policy' },
+                { text: '安全代理', link: '/zh/guide/security-proxy' },
+                { text: 'Webhook 事件通知', link: '/zh/guide/webhook-events' }
               ]
             },
             {
