@@ -774,7 +774,6 @@ var TemplateCreateFromImageCommand = cli.Command{
 		cli.IntFlag{Name: "memory", Value: 2000, Usage: "Memory for the template container in MB (default: 2000 MB)"},
 		cli.BoolTFlag{Name: "with-cube-ca", Usage: "bake the CubeEgress root CA at /etc/cube/ca/cube-root-ca.crt into the template rootfs so sandboxes trust CubeEgress's MITM. Pass --with-cube-ca=false to skip (default: true)"},
 		cli.BoolFlag{Name: "enable-inject-envd", Usage: "enable cubesandbox-envd injection for this template build"},
-		cli.StringFlag{Name: "envd-path", Usage: "host path of the envd binary used when --enable-inject-envd is set"},
 		cli.BoolFlag{Name: "detach, no-wait", Usage: "submit and exit immediately instead of watching the job to completion"},
 		cli.DurationFlag{Name: "interval", Value: defaultWatchInterval, Usage: "poll interval while watching the job"},
 		cli.BoolFlag{Name: "json", Usage: "print raw json response"},
@@ -812,7 +811,6 @@ var TemplateCreateFromImageCommand = cli.Command{
 			RegistryUsername:   c.String("registry-username"),
 			RegistryPassword:   c.String("registry-password"),
 			ContainerOverrides: containerOverrides,
-			EnvdPath:           c.String("envd-path"),
 		}
 		// --with-cube-ca defaults true (BoolTFlag). We always materialise
 		// the *bool on the wire so non-CLI callers (HTTP clients, future
@@ -1424,7 +1422,7 @@ func parseContainerOverrides(c *cli.Context) (*types.ContainerOverrides, error) 
 		if overrides.Annotations == nil {
 			overrides.Annotations = map[string]string{}
 		}
-		overrides.Annotations[constants.CubeAnnotationsInjectEnvd] = "true"
+		overrides.Annotations[constants.CubeAnnotationsInjectEnvd] = constants.CubeAnnotationsInjectEnvdOptIn
 	}
 	return overrides, nil
 }
