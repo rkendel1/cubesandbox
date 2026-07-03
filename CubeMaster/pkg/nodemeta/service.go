@@ -851,9 +851,45 @@ func (s *service) reload() error {
 // applyReloadResult merges a DB snapshot (next) into the live in-memory map.
 // Registration fields and versions always take the DB value; status/heartbeat
 // fields keep the in-memory value when it is fresher than the DB snapshot.
+//
+// After merging, every affected node is re-synced into localcache (scheduler
+// node cache + template locality/imageCache) so a replica that never received
+// the node's direct register/heartbeat still learns which templates are ready
+// on it. Without this, template locality lived only in the replica that got
+// the report, and sandbox creation on any other replica failed with
+// "template has no ready replica". The sync mirrors the register/heartbeat
+// paths and runs OUTSIDE s.mu (localcache has its own locks).
 func (s *service) applyReloadResult(next map[string]*NodeSnapshot) {
+	syncSnaps := s.mergeReloadResult(next)
+
+	// Rebuild localcache (scheduler node cache + template locality) for every
+	// node the reload touched, outside s.mu. This is what makes template
+	// locality cross-replica: a replica that only learned the node via DB now
+	// also registers its ready template replicas into the imageCache.
+	//
+	// Guard on localcache.Ready(): nodemeta.Init() runs an initial reload
+	// BEFORE localcache.Init() in coreInit, so the very first reload must skip
+	// this — localcache's caches do not exist yet. Skipping is safe:
+	// localcache.Init() then loads all nodes from the DB into the scheduler node
+	// cache itself, and template locality is rebuilt by the next periodic reload
+	// or incoming heartbeat. The periodic loopReload runs long after both
+	// packages are initialised.
+	if localcache.Ready() {
+		for _, snap := range syncSnaps {
+			syncLocalcache(snap)
+		}
+	}
+}
+
+// mergeReloadResult merges the DB reload snapshot into the in-memory node map
+// under s.mu and returns a clone of every touched node for the caller to sync
+// into localcache outside the lock. The critical section uses
+// defer s.mu.Unlock() so a panic in the merge loop cannot leak the lock and
+// silently deadlock subsequent register/heartbeat handlers.
+func (s *service) mergeReloadResult(next map[string]*NodeSnapshot) []*NodeSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	syncSnaps := make([]*NodeSnapshot, 0, len(next))
 	for nodeID, newSnap := range next {
 		if existing, ok := s.nodes[nodeID]; ok {
 			// Registration fields: take from DB.  A theoretical race exists
@@ -886,11 +922,14 @@ func (s *service) applyReloadResult(next map[string]*NodeSnapshot) {
 				existing.ReportedReady = newSnap.ReportedReady
 			}
 			applyCurrentHealth(existing, time.Now())
+			syncSnaps = append(syncSnaps, cloneSnapshot(existing))
 		} else {
 			// New node discovered from DB (registered on another replica).
 			s.nodes[nodeID] = newSnap
+			syncSnaps = append(syncSnaps, cloneSnapshot(newSnap))
 		}
 	}
+	return syncSnaps
 }
 
 func (s *service) loopReload(ctx context.Context) {

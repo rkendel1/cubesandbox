@@ -4,12 +4,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tencentcloud/CubeSandbox/CubeMaster/pkg/localcache"
 	corev1 "k8s.io/api/core/v1"
 )
 
 // newTestService returns a service with a pre-populated in-memory node map,
-// suitable for applyReloadResult unit tests (no DB required).
+// suitable for applyReloadResult unit tests (no DB required). It also
+// initialises the localcache in-memory caches because applyReloadResult now
+// re-syncs each reloaded node into localcache (scheduler node cache + template
+// locality) to keep template locality consistent across cubemaster replicas.
 func newTestService(snaps ...*NodeSnapshot) *service {
+	localcache.InitInMemoryForTest()
 	s := &service{nodes: make(map[string]*NodeSnapshot, len(snaps))}
 	for _, snap := range snaps {
 		s.nodes[snap.NodeID] = snap
@@ -207,5 +212,87 @@ func TestApplyReloadResultAddsNewNodeFromDB(t *testing.T) {
 	}
 	if snap.Labels["region"] != "us-east" {
 		t.Fatalf("Labels = %v, want region=us-east", snap.Labels)
+	}
+}
+
+// TestApplyReloadResultSyncsTemplateLocalityToLocalcache is the regression test
+// for cross-replica template locality: applyReloadResult (the periodic DB
+// reload) must also rebuild localcache so a replica that never received the
+// node's direct register/heartbeat still knows which templates are ready on it.
+// Before the fix, GetImageStateByNode returned nil on such a replica and sandbox
+// creation failed with "template has no ready replica".
+func TestApplyReloadResultSyncsTemplateLocalityToLocalcache(t *testing.T) {
+	localcache.InitInMemoryForTest()
+
+	const nodeID = "10.0.0.9"
+	const templateID = "tpl-crossreplica"
+
+	// Fresh service with NO in-memory node — models a replica that only learns
+	// the node (and its local templates) via the DB reload, never a direct report.
+	s := &service{nodes: make(map[string]*NodeSnapshot)}
+
+	if localcache.GetImageStateByNode(templateID, nodeID) != nil {
+		t.Fatal("precondition failed: image state should be absent before reload")
+	}
+
+	next := map[string]*NodeSnapshot{
+		nodeID: {
+			NodeID:        nodeID,
+			HostIP:        nodeID,
+			InstanceType:  "cubebox",
+			ReportedReady: true,
+			HeartbeatTime: time.Now(),
+			LocalTemplates: []LocalTemplate{
+				{TemplateID: templateID, ID: "2C2048M", Media: "cubebox"},
+			},
+		},
+	}
+	s.applyReloadResult(next)
+
+	if localcache.GetImageStateByNode(templateID, nodeID) == nil {
+		t.Fatalf("template locality not synced to localcache after applyReloadResult: GetImageStateByNode(%q,%q)=nil", templateID, nodeID)
+	}
+}
+
+// TestApplyReloadResultSkipsLocalcacheSyncWhenNotReady covers the init-ordering
+// guard: nodemeta.Init() runs an initial reload BEFORE localcache.Init(), so
+// applyReloadResult must skip the localcache sync while localcache is not ready.
+// Without the localcache.Ready() guard this path panicked on a nil node cache
+// (the startup CrashLoop this fix also prevents). The in-memory node merge must
+// still happen regardless.
+func TestApplyReloadResultSkipsLocalcacheSyncWhenNotReady(t *testing.T) {
+	localcache.ResetInMemoryForTest()
+	if localcache.Ready() {
+		t.Fatal("precondition failed: localcache should report not-ready after reset")
+	}
+
+	const nodeID = "10.0.0.11"
+	s := &service{nodes: make(map[string]*NodeSnapshot)}
+
+	next := map[string]*NodeSnapshot{
+		nodeID: {
+			NodeID:        nodeID,
+			HostIP:        nodeID,
+			ReportedReady: true,
+			HeartbeatTime: time.Now(),
+			LocalTemplates: []LocalTemplate{
+				{TemplateID: "tpl-not-ready", ID: "2C2048M", Media: "cubebox"},
+			},
+		},
+	}
+
+	// Must not panic even though localcache is uninitialised: the guard skips
+	// the sync entirely.
+	s.applyReloadResult(next)
+
+	if localcache.Ready() {
+		t.Fatal("localcache unexpectedly became ready during applyReloadResult")
+	}
+
+	s.mu.RLock()
+	_, ok := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if !ok {
+		t.Fatal("in-memory node merge should still happen when localcache is not ready")
 	}
 }
