@@ -177,10 +177,30 @@ impl AgentService {
         let anno = oci.annotations.clone();
         if let Some(id) = anno.get(ANNO_APP_SNAPSHOT_CONTAINER_ID) {
             info!(sl!(), "create container by restore");
+
+            let mut proc_io = None;
+            if crate::passfd_io::has_passfd_ports(req.stdin_port, req.stdout_port, req.stderr_port)
+            {
+                proc_io = Some(
+                    crate::passfd_io::create_process_io(
+                        req.stdin_port,
+                        req.stdout_port,
+                        req.stderr_port,
+                    )
+                    .await?,
+                );
+            }
+
             let pid = {
                 let sandbox = self.sandbox.clone();
                 let mut s: tokio::sync::MutexGuard<'_, Sandbox> = sandbox.lock().await;
                 let process = s.find_container_process(id, &"")?;
+
+                if let Some(io) = proc_io {
+                    info!(sl!(), "reconnecting passfd for restored container {}", id);
+                    process.reconnect_passfd(io);
+                }
+
                 process.pid
             };
 
@@ -268,6 +288,16 @@ impl AgentService {
             .get(ANNO_CONTAINER_LOG_FORWARDING)
             .map(|v| v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        if crate::passfd_io::has_passfd_ports(req.stdin_port, req.stdout_port, req.stderr_port) {
+            p.proc_io = Some(
+                crate::passfd_io::create_process_io(
+                    req.stdin_port,
+                    req.stdout_port,
+                    req.stderr_port,
+                )
+                .await?,
+            );
+        }
         p.open_io(&sl!(), None).map_err(|e| anyhow!(e))?;
         ctr.start(p).await?;
         s.update_shared_pidns(&ctr)?;
@@ -410,6 +440,16 @@ impl AgentService {
         let pipe_size = AGENT_CONFIG.read().await.container_pipe_size;
         let ocip = rustjail::process_grpc_to_oci(&process);
         let mut p = Process::new(&sl!(), &ocip, exec_id.as_str(), false, pipe_size)?;
+        if crate::passfd_io::has_passfd_ports(req.stdin_port, req.stdout_port, req.stderr_port) {
+            p.proc_io = Some(
+                crate::passfd_io::create_process_io(
+                    req.stdin_port,
+                    req.stdout_port,
+                    req.stderr_port,
+                )
+                .await?,
+            );
+        }
         let ctr = sandbox
             .get_container(&cid)
             .ok_or_else(|| anyhow!("Invalid container id"))?;
@@ -422,7 +462,30 @@ impl AgentService {
         }
 
         ctr.run(p).await?;
-        info!(sl!(), "finish exec run");
+
+        Ok(())
+    }
+
+    async fn do_reconnect_container_io(
+        &self,
+        req: protocols::agent::ReconnectContainerIORequest,
+    ) -> Result<()> {
+        let cid = req.container_id.clone();
+
+        if !crate::passfd_io::has_passfd_ports(req.stdin_port, req.stdout_port, req.stderr_port) {
+            return Ok(());
+        }
+
+        let proc_io =
+            crate::passfd_io::create_process_io(req.stdin_port, req.stdout_port, req.stderr_port)
+                .await?;
+
+        let s = self.sandbox.clone();
+        let mut sandbox = s.lock().await;
+        let process = sandbox.find_container_process(&cid, "")?;
+
+        info!(sl!(), "reconnecting passfd for container {}", cid);
+        process.reconnect_passfd(proc_io);
 
         Ok(())
     }
@@ -433,12 +496,7 @@ impl AgentService {
         let eid = req.exec_id.clone();
         let s = self.sandbox.clone();
 
-        info!(
-            sl!(),
-            "signal process";
-            "container-id" => cid.clone(),
-            "exec-id" => eid.clone(),
-        );
+        info!(sl!(), "signal process cid: {} eid: {}", cid, eid);
 
         let mut sig: libc::c_int = req.signal as libc::c_int;
         {
@@ -466,9 +524,7 @@ impl AgentService {
             // eid is empty, signal all the remaining processes in the container cgroup
             info!(
                 sl!(),
-                "signal all the remaining processes";
-                "container-id" => cid.clone(),
-                "exec-id" => eid.clone(),
+                "signal all the remaining processes cid: {} eid: {}", cid, eid
             );
 
             if let Err(err) = self.freeze_cgroup(&cid, FreezerState::Frozen).await {
@@ -541,6 +597,7 @@ impl AgentService {
         &self,
         req: protocols::agent::WaitProcessRequest,
     ) -> Result<protocols::agent::WaitProcessResponse> {
+        let total_start = Instant::now();
         let cid = req.container_id.clone();
         let eid = req.exec_id;
         let s = self.sandbox.clone();
@@ -549,59 +606,101 @@ impl AgentService {
 
         let (exit_send, mut exit_recv) = tokio::sync::mpsc::channel(100);
 
-        info!(
-            sl!(),
-            "wait process";
-            "container-id" => cid.clone(),
-            "exec-id" => eid.clone()
-        );
+        info!(sl!(), "wait process cid: {} eid: {}", cid, eid);
 
+        let find_start = Instant::now();
         let exit_rx = {
             let mut sandbox = s.lock().await;
             let p = sandbox.find_container_process(cid.as_str(), eid.as_str())?;
 
-            p.exit_watchers.push(exit_send);
+            p.exit_watchers.push(exit_send.clone());
+            if p.exited {
+                let _ = exit_send.try_send(p.exit_code);
+            }
             pid = p.pid;
 
             p.exit_rx.clone()
         };
+        let find_ms = find_start.elapsed().as_millis();
 
+        let wait_exit_start = Instant::now();
         if let Some(mut exit_rx) = exit_rx {
-            info!(sl!(), "cid {} eid {} waiting for exit signal", &cid, &eid);
             while exit_rx.changed().await.is_ok() {}
-            info!(sl!(), "cid {} eid {} received exit signal", &cid, &eid);
+            info!(sl!(), "process exited cid: {} eid: {}", &cid, &eid);
         }
+        let wait_exit_ms = wait_exit_start.elapsed().as_millis();
 
+        let relock_start = Instant::now();
         let mut sandbox = s.lock().await;
         let ctr = sandbox
             .get_container(&cid)
             .ok_or_else(|| anyhow!("Invalid container id"))?;
+        let relock_ms = relock_start.elapsed().as_millis();
 
-        let p = match ctr.processes.get_mut(&pid) {
-            Some(p) => p,
+        let (status, cleanup_ms, notify_ms) = match ctr.processes.get_mut(&pid) {
+            Some(p) => {
+                let cleanup_start = Instant::now();
+                // need to close all fd
+                // ignore errors for some fd might be closed by stream
+                p.cleanup_process_stream();
+                let cleanup_ms = cleanup_start.elapsed().as_millis();
+
+                let status = p.exit_code;
+                resp.status = status;
+                let notify_start = Instant::now();
+                // broadcast exit code to all parallel watchers
+                for s in p.exit_watchers.iter_mut() {
+                    // Just ignore errors in case any watcher quits unexpectedly
+                    let _ = s.send(p.exit_code).await;
+                }
+                let notify_ms = notify_start.elapsed().as_millis();
+
+                (status, cleanup_ms, notify_ms)
+            }
             None => {
                 // Lost race, pick up exit code from channel
+                let recv_start = Instant::now();
                 resp.status = exit_recv
                     .recv()
                     .await
                     .ok_or_else(|| anyhow!("Failed to receive exit code"))?;
+                info!(
+                    sl!(),
+                    "wait process summary cid: {} eid: {} pid: {} status: {} missing_process: true find_ms: {} wait_exit_ms: {} relock_ms: {} exit_recv_ms: {} total_ms: {}",
+                    cid,
+                    eid,
+                    pid,
+                    resp.status,
+                    find_ms,
+                    wait_exit_ms,
+                    relock_ms,
+                    recv_start.elapsed().as_millis(),
+                    total_start.elapsed().as_millis()
+                );
 
                 return Ok(resp);
             }
         };
 
-        // need to close all fd
-        // ignore errors for some fd might be closed by stream
-        p.cleanup_process_stream();
-
-        resp.status = p.exit_code;
-        // broadcast exit code to all parallel watchers
-        for s in p.exit_watchers.iter_mut() {
-            // Just ignore errors in case any watcher quits unexpectedly
-            let _ = s.send(p.exit_code).await;
-        }
-
+        let remove_start = Instant::now();
         ctr.processes.remove(&pid);
+        let remove_ms = remove_start.elapsed().as_millis();
+
+        info!(
+            sl!(),
+            "wait process summary cid: {} eid: {} pid: {} status: {} missing_process: false find_ms: {} wait_exit_ms: {} relock_ms: {} cleanup_ms: {} notify_ms: {} remove_ms: {} total_ms: {}",
+            cid,
+            eid,
+            pid,
+            status,
+            find_ms,
+            wait_exit_ms,
+            relock_ms,
+            cleanup_ms,
+            notify_ms,
+            remove_ms,
+            total_start.elapsed().as_millis()
+        );
 
         Ok(resp)
     }
@@ -971,6 +1070,19 @@ impl protocols::agent_ttrpc::AgentService for AgentService {
         }
 
         Ok(Empty::new())
+    }
+
+    async fn reconnect_container_io(
+        &self,
+        ctx: &TtrpcContext,
+        req: protocols::agent::ReconnectContainerIORequest,
+    ) -> ttrpc::Result<Empty> {
+        trace_rpc_call!(ctx, "reconnect_container_io", req);
+        is_allowed!(req);
+        match self.do_reconnect_container_io(req).await {
+            Err(e) => Err(ttrpc_error!(ttrpc::Code::INTERNAL, e)),
+            Ok(_) => Ok(Empty::new()),
+        }
     }
 
     async fn update_interface(
@@ -1831,6 +1943,10 @@ pub fn start(s: Arc<Mutex<Sandbox>>, server_address: &str) -> Result<TtrpcServer
         moniclock::Clock::new().elapsed().as_millis()
     );
 
+    Ok(server)
+}
+
+pub fn notify_vsock_server_ready() -> Result<()> {
     #[cfg(target_arch = "x86_64")]
     {
         let port: u16 = 0x680;
@@ -1885,7 +2001,7 @@ pub fn start(s: Arc<Mutex<Sandbox>>, server_address: &str) -> Result<TtrpcServer
         }
     }
 
-    Ok(server)
+    Ok(())
 }
 
 // This function updates the container namespaces configuration based on the

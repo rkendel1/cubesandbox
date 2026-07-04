@@ -13,6 +13,27 @@ use ttrpc::context;
 
 const LOG_FILE_MODE: u32 = 0o600;
 
+pub struct PassFdTaskTracker {
+    pub tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl Default for PassFdTaskTracker {
+    fn default() -> Self {
+        Self {
+            tasks: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Drop for PassFdTaskTracker {
+    fn drop(&mut self) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        for t in tasks.drain(..) {
+            t.abort();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Exec {
     pub container_id: String,
@@ -20,6 +41,7 @@ pub struct Exec {
     pub tty: Tty,
     pub proc: Process,
     pub state: Option<ContainerState>,
+    pub passfd_tasks: std::sync::Arc<PassFdTaskTracker>,
 }
 
 #[derive(Clone, Default)]

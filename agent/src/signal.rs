@@ -69,10 +69,45 @@ async fn handle_sigchild(logger: Logger, sandbox: Arc<Mutex<Sandbox>>) -> Result
                 }
             };
 
+            // To avoid deadlocking the entire agent by holding the sandbox lock while
+            // waiting for passfd output to drain, extract the tasks and the io struct,
+            // drop the lock, then reacquire the lock to finish up.
             p.exit_code = ret;
+            p.exited = true;
+            for watcher in p.exit_watchers.iter_mut() {
+                let _ = watcher.try_send(ret);
+            }
+            let passfd_tasks: Vec<_> = p.passfd_tasks.drain(..).collect();
+            let mut proc_io = p.proc_io.take();
+
+            drop(sandbox); // RELEASE LOCK BEFORE AWAIT!
+
+            if let Some(io) = &mut proc_io {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), io.wg_output.wait())
+                        .await;
+            }
+            for task in passfd_tasks {
+                task.abort();
+                let _ = task.await;
+            }
+
+            // REACQUIRE LOCK
+            let mut sandbox = sandbox_ref.lock().await;
+            let process = sandbox.find_process(raw_pid);
+            if process.is_none() {
+                continue;
+            }
+            let p = process.unwrap();
+
+            // restore the struct so that it can be cleaned up cleanly later
+            p.proc_io = proc_io;
+
+            p.exit_code = ret;
+            p.exited = true;
             let _ = p.exit_tx.take();
 
-            info!(logger, "notify term to close");
+            debug!(logger, "notify term to close");
             // close the socket file to notify readStdio to close terminal specifically
             // in case this process's terminal has been inherited by its children.
             p.notify_term_close();
