@@ -73,9 +73,8 @@ func (p *storeTimeoutProvider) RefreshTimeout(ctx context.Context, sandboxID str
 	}
 
 	now := time.Now().UnixMilli()
-	meta.TimeoutSeconds = timeoutSeconds
+	meta.TimeoutSeconds, meta.EndAt = timeoutFields(now, timeoutSeconds)
 	meta.CreatedAt = now
-	meta.EndAt = now + int64(timeoutSeconds)*1000
 	p.store.PublishUpdate(ctx, meta)
 	return meta.EndAt, nil
 }
@@ -114,16 +113,17 @@ func onAfterCreate(ctx context.Context, sandboxID, hostID, hostIP string, req *s
 		return nil
 	}
 	now := time.Now().UnixMilli()
+	timeoutSeconds, endAt := timeoutFields(now, req.Timeout)
 	meta := &SandboxLifecycleMeta{
 		SandboxID:      sandboxID,
 		HostID:         hostID,
 		HostIP:         hostIP,
 		InstanceType:   req.InstanceType,
-		TimeoutSeconds: req.Timeout,
+		TimeoutSeconds: timeoutSeconds,
 		AutoPause:      req.AutoPause,
 		AutoResume:     req.AutoResume,
 		CreatedAt:      now,
-		EndAt:          now + int64(req.Timeout)*1000,
+		EndAt:          endAt,
 	}
 	if req.Annotations != nil {
 		// Template ID is conventionally carried via annotations from CubeAPI;
@@ -134,6 +134,13 @@ func onAfterCreate(ctx context.Context, sandboxID, hostID, hostIP string, req *s
 	}
 	store.PublishCreate(ctx, meta)
 	return nil
+}
+
+func timeoutFields(nowMs int64, timeoutSeconds int) (storedTimeoutSeconds int, endAtMs int64) {
+	if timeoutSeconds == 0 {
+		return ImmediateExpireTimeoutSeconds, nowMs
+	}
+	return timeoutSeconds, nowMs + int64(timeoutSeconds)*1000
 }
 
 func onAfterDestroy(ctx context.Context, sandboxID string) error {

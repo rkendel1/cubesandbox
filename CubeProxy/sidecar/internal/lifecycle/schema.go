@@ -28,6 +28,11 @@ const (
 	// EventStreamMaxLen caps the stream so an offline sidecar cannot drive
 	// unbounded Redis growth.
 	EventStreamMaxLen = 100000
+
+	// ImmediateExpireTimeoutSeconds mirrors CubeMaster/pkg/lifecycle. It means
+	// the caller explicitly requested timeout=0; plain 0 remains missing /
+	// legacy metadata and falls back to the default idle timeout.
+	ImmediateExpireTimeoutSeconds = -1
 )
 
 // StateKey returns the per-sandbox pause/resume coordination key. Values are

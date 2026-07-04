@@ -38,4 +38,7 @@ func TestSchemaConstants(t *testing.T) {
 	if EventStreamMaxLen != 100000 {
 		t.Errorf("EventStreamMaxLen = %d; CubeMaster expects 100000", EventStreamMaxLen)
 	}
+	if ImmediateExpireTimeoutSeconds != -1 {
+		t.Errorf("ImmediateExpireTimeoutSeconds = %d; CubeMaster expects -1", ImmediateExpireTimeoutSeconds)
+	}
 }
