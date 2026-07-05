@@ -139,7 +139,7 @@ impl SandboxService {
             disk_size_mb: Some(d.disk_size_mb),
             metadata: optional_metadata(d.labels),
             state: sandbox_state_from_status(d.status),
-            volume_mounts: None,
+            volume_mounts: map_volume_mounts(&d.volume_mounts),
         })
     }
 
@@ -721,7 +721,35 @@ pub(crate) fn from_cubemaster_info(s: SandboxInfo) -> crate::models::ListedSandb
         metadata: optional_metadata(s.labels),
         state: sandbox_state_from_str(&s.status),
         envd_version,
-        volume_mounts: None,
+        volume_mounts: map_volume_mounts(&s.volume_mounts),
+    }
+}
+
+pub(crate) fn map_volume_mounts(
+    mounts: &[crate::cubemaster::CubeVolumeMount],
+) -> Option<Vec<crate::models::SandboxVolumeMount>> {
+    if mounts.is_empty() {
+        return None;
+    }
+    let mapped: Vec<_> = mounts
+        .iter()
+        // Keep partial entries when only one of name/path is set (wire data can be sparse).
+        .filter(|mount| !mount.name.is_empty() || !mount.container_path.is_empty())
+        .map(|mount| crate::models::SandboxVolumeMount {
+            name: mount.name.clone(),
+            path: mount.container_path.clone(),
+            host_path: if mount.host_path.is_empty() {
+                None
+            } else {
+                Some(mount.host_path.clone())
+            },
+            read_only: Some(mount.readonly),
+        })
+        .collect();
+    if mapped.is_empty() {
+        None
+    } else {
+        Some(mapped)
     }
 }
 
@@ -873,10 +901,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        build_cube_network_config, filter_by_metadata, from_cubemaster_info, SandboxService,
+        build_cube_network_config, filter_by_metadata, from_cubemaster_info, map_volume_mounts,
+        SandboxService,
     };
     use crate::cubemaster::{
-        CreateSandboxRequest, CubeMasterClient, ListSandboxResponse, SandboxInfo,
+        CreateSandboxRequest, CubeMasterClient, CubeVolumeMount, ListSandboxResponse, SandboxInfo,
     };
     use crate::models::{
         EgressRule, EgressRuleAction, EgressRuleInject, EgressRuleMatch, NewSandbox,
@@ -885,6 +914,39 @@ mod tests {
     use axum::{extract::State, routing::post, Json, Router};
     use serde_json::Value;
     use tokio::sync::Mutex;
+
+    #[test]
+    fn map_volume_mounts_returns_none_for_empty_input() {
+        assert!(map_volume_mounts(&[]).is_none());
+    }
+
+    #[test]
+    fn map_volume_mounts_skips_all_empty_entries() {
+        assert!(map_volume_mounts(&[CubeVolumeMount {
+            name: String::new(),
+            container_path: String::new(),
+            host_path: String::new(),
+            readonly: false,
+        }])
+        .is_none());
+    }
+
+    #[test]
+    fn map_volume_mounts_exposes_host_mount_fields() {
+        let mapped = map_volume_mounts(&[CubeVolumeMount {
+            name: "hostdir-0".to_string(),
+            container_path: "/mnt/data".to_string(),
+            host_path: "/tmp/data".to_string(),
+            readonly: true,
+        }])
+        .expect("mounts should map");
+
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].name, "hostdir-0");
+        assert_eq!(mapped[0].path, "/mnt/data");
+        assert_eq!(mapped[0].host_path.as_deref(), Some("/tmp/data"));
+        assert_eq!(mapped[0].read_only, Some(true));
+    }
 
     #[test]
     fn metadata_filter_matches_all_pairs() {
@@ -1077,6 +1139,7 @@ mod tests {
             template_id: "tpl-1".to_string(),
             annotations: HashMap::new(),
             labels: HashMap::new(),
+            volume_mounts: vec![],
         });
 
         assert_eq!(listed.cpu_count, 2);

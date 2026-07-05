@@ -455,8 +455,9 @@ type SandboxBriefData struct {
 	Labels      map[string]string `json:"labels,omitempty"`
 	NameSpace   string            `json:"namespace,omitempty"`
 	CreateAt    int64             `json:"create_at,omitempty"`
-	PauseAt     int64             `json:"pause_at,omitempty"`
-	EndAt       int64             `json:"end_at,omitempty"`
+	PauseAt     int64              `json:"pause_at,omitempty"`
+	EndAt       int64              `json:"end_at,omitempty"`
+	VolumeMounts []*VolumeMountInfo `json:"volume_mounts,omitempty"`
 }
 
 type GetCubeSandboxReq struct {
@@ -488,6 +489,15 @@ type SandboxData struct {
 	ExposedPortMode        string            `json:"exposed_port_mode,omitempty"`
 	RequestedContainerPort int32             `json:"requested_container_port,omitempty"`
 	EndAt                  int64             `json:"end_at,omitempty"`
+	VolumeMounts           []*VolumeMountInfo `json:"volume_mounts,omitempty"`
+}
+
+// VolumeMountInfo is one container volume mount exposed in sandbox info/list APIs.
+type VolumeMountInfo struct {
+	Name          string `json:"name,omitempty"`
+	ContainerPath string `json:"container_path,omitempty"`
+	Readonly      bool   `json:"readonly,omitempty"`
+	HostPath      string `json:"host_path,omitempty"`
 }
 
 type ContainerInfo struct {
@@ -500,6 +510,7 @@ type ContainerInfo struct {
 	Mem         string `json:"mem,omitempty"`
 	Type        string `json:"type,omitempty"`
 	PauseAt     int64  `json:"pause_at,omitempty"`
+	VolumeMounts []*VolumeMountInfo `json:"volume_mounts,omitempty"`
 }
 
 type CreateImageReq struct {
