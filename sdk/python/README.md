@@ -104,6 +104,9 @@ sb.pause(timeout=60, interval=0.5) # custom poll params
 
 # Resume by connecting — auto-resumes paused sandbox
 sb2 = Sandbox.connect(sb.sandbox_id)
+
+# Change the running sandbox timeout to 5 minutes from now
+sb2.set_timeout(300)
 ```
 
 ### Network policy
@@ -277,6 +280,7 @@ with Sandbox.create(config=cfg) as sb:
 |---|---|
 | `sb.run_code(code, *, on_stdout, on_stderr, on_result, on_error, envs, timeout)` | `POST /execute` — execute code, returns `Execution` |
 | `sb.get_info()` | `GET /sandboxes/:id` — get sandbox state and metadata |
+| `sb.set_timeout(timeout)` | `POST /sandboxes/:id/timeout` — set sandbox TTL in seconds from now |
 | `sb.pause(*, wait, timeout, interval)` | `POST /sandboxes/:id/pause` — pause sandbox |
 | `sb.resume(timeout)` | `POST /sandboxes/:id/resume` — resume (deprecated, use `connect`) |
 | `sb.kill()` | `DELETE /sandboxes/:id` — destroy sandbox |

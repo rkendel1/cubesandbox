@@ -38,6 +38,11 @@ const (
 	// unbounded Redis growth. Sidecars also bootstrap from MetaKey, so any
 	// trimmed events are recovered on the next full sync.
 	EventStreamMaxLen = 100000
+
+	// ImmediateExpireTimeoutSeconds is the stored lifecycle value for an
+	// explicit set_timeout(0). Plain 0 is still treated as missing / legacy
+	// metadata by sidecars.
+	ImmediateExpireTimeoutSeconds = -1
 )
 
 // Event op codes carried in stream entries.

@@ -262,6 +262,76 @@ func TestSweeper_SkipsSandboxWithoutAutoPause(t *testing.T) {
 	}
 }
 
+func TestSweeper_ImmediateExpirePausesWhenAutoPauseEnabled(t *testing.T) {
+	reg := registry.New()
+	store := newFakeStore()
+	master := &fakeMaster{}
+	push := newFakePush()
+	now := time.Now()
+
+	seedEntry(t, reg, lifecycle.SandboxLifecycleMeta{
+		SandboxID: "sbx-expire-pause", InstanceType: "cubebox",
+		AutoPause: true, TimeoutSeconds: lifecycle.ImmediateExpireTimeoutSeconds,
+		CreatedAt: now.UnixMilli(),
+	}, 0)
+
+	s := newTestSweeper(reg, store, master, push, now)
+	s.sweepOnce(context.Background())
+
+	if len(master.calls) != 1 || master.calls[0] != "sbx-expire-pause" {
+		t.Fatalf("immediate timeout should pause auto-pause sandbox: %v", master.calls)
+	}
+	if got := store.state("sbx-expire-pause"); got != "paused" {
+		t.Fatalf("expected redis state=paused, got %q", got)
+	}
+}
+
+func TestSweeper_ImmediateExpireKillsWhenAutoPauseDisabled(t *testing.T) {
+	reg := registry.New()
+	store := newFakeStore()
+	master := &fakeMaster{}
+	push := newFakePush()
+	now := time.Now()
+
+	seedEntry(t, reg, lifecycle.SandboxLifecycleMeta{
+		SandboxID: "sbx-expire-kill", InstanceType: "cubebox",
+		AutoPause: false, TimeoutSeconds: lifecycle.ImmediateExpireTimeoutSeconds,
+		CreatedAt: now.UnixMilli(),
+	}, 0)
+
+	s := newTestSweeper(reg, store, master, push, now)
+	s.sweepOnce(context.Background())
+
+	if len(master.killCalls) != 1 || master.killCalls[0] != "sbx-expire-kill" {
+		t.Fatalf("immediate timeout should kill non-auto-pause sandbox: %v", master.killCalls)
+	}
+	if reg.Get("sbx-expire-kill") != nil {
+		t.Fatal("killed sandbox should be evicted from registry")
+	}
+}
+
+func TestSweeper_ZeroTimeoutWithoutMagicValueUsesDefaultTimeout(t *testing.T) {
+	reg := registry.New()
+	store := newFakeStore()
+	master := &fakeMaster{}
+	push := newFakePush()
+	now := time.Now()
+
+	seedEntry(t, reg, lifecycle.SandboxLifecycleMeta{
+		SandboxID: "sbx-legacy-zero", InstanceType: "cubebox",
+		AutoPause: true, TimeoutSeconds: 0,
+		CreatedAt: now.Add(-time.Minute).UnixMilli(),
+	}, 0)
+
+	s := newTestSweeper(reg, store, master, push, now)
+	s.sweepOnce(context.Background())
+
+	if len(master.calls) != 0 || len(master.killCalls) != 0 {
+		t.Fatalf("plain zero timeout should use default idle timeout, pause=%v kill=%v",
+			master.calls, master.killCalls)
+	}
+}
+
 func TestSweeper_KillRollsBackOnFailure(t *testing.T) {
 	reg := registry.New()
 	store := newFakeStore()

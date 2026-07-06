@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/tencentcloud/CubeSandbox/CubeProxy/sidecar/internal/cubemasterclient"
+	"github.com/tencentcloud/CubeSandbox/CubeProxy/sidecar/internal/lifecycle"
 	"github.com/tencentcloud/CubeSandbox/CubeProxy/sidecar/internal/registry"
 )
 
@@ -131,7 +132,9 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 		}
 
 		timeout := time.Duration(e.Meta.TimeoutSeconds) * time.Second
-		if timeout <= 0 {
+		if e.Meta.TimeoutSeconds == lifecycle.ImmediateExpireTimeoutSeconds {
+			timeout = 0
+		} else if timeout <= 0 {
 			timeout = s.o.DefaultIdleTimeout
 		}
 

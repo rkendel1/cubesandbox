@@ -442,6 +442,29 @@ class Sandbox:
         )
         _check_response(resp)
 
+    def set_timeout(self, timeout: int) -> None:
+        """POST /sandboxes/:sandboxID/timeout - Set sandbox TTL.
+
+        The new timeout is counted in seconds from the time of the request,
+        matching E2B's ``Sandbox.set_timeout`` method. Passing ``0`` asks the
+        server to expire the sandbox immediately.
+
+        Args:
+            timeout: Sandbox TTL in seconds from now.
+
+        Raises:
+            ValueError: If ``timeout`` is negative.
+            SandboxNotFoundError: If the sandbox does not exist (HTTP 404).
+            ApiError: On unexpected backend error (HTTP 500).
+        """
+        if timeout < 0:
+            raise ValueError("timeout must be non-negative")
+        resp = self._session.post(
+            f"{self._config.api_url}/sandboxes/{self.sandbox_id}/timeout",
+            json={"timeout": timeout},
+        )
+        _check_response(resp)
+
     def kill(self) -> None:
         """DELETE /sandboxes/:sandboxID - Destroy a sandbox.
 

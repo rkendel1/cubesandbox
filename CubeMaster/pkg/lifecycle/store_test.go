@@ -21,6 +21,7 @@ type recordedCall struct {
 type fakeRedis struct {
 	mu    sync.Mutex
 	calls []recordedCall
+	hget  map[string]interface{}
 	// errOn maps command name -> error to return on the Nth call (counter-based).
 	failHSET bool
 	failHDEL bool
@@ -36,6 +37,14 @@ func (f *fakeRedis) Do(cmd string, args ...interface{}) (interface{}, error) {
 		if f.failHSET {
 			return nil, errors.New("HSET boom")
 		}
+		if len(args) >= 3 {
+			if f.hget == nil {
+				f.hget = make(map[string]interface{})
+			}
+			if key, ok := args[1].(string); ok {
+				f.hget[key] = args[2]
+			}
+		}
 	case "HDEL":
 		if f.failHDEL {
 			return nil, errors.New("HDEL boom")
@@ -44,6 +53,13 @@ func (f *fakeRedis) Do(cmd string, args ...interface{}) (interface{}, error) {
 		if f.failXADD {
 			return nil, errors.New("XADD boom")
 		}
+	case "HGET":
+		if len(args) >= 2 {
+			if key, ok := args[1].(string); ok && f.hget != nil {
+				return f.hget[key], nil
+			}
+		}
+		return nil, nil
 	}
 	return "OK", nil
 }
@@ -120,6 +136,55 @@ func TestStore_PublishCreate_HappyPath(t *testing.T) {
 	}
 	if got.SandboxID != "sbx-42" || !got.AutoPause || got.TimeoutSeconds != 60 {
 		t.Fatalf("payload wrong: %+v", got)
+	}
+}
+
+func TestStoreTimeoutProvider_RefreshTimeoutZeroStoresImmediateExpire(t *testing.T) {
+	initial, err := json.Marshal(&SandboxLifecycleMeta{
+		SandboxID:      "sbx-zero",
+		InstanceType:   "cubebox",
+		TimeoutSeconds: 60,
+		AutoPause:      true,
+		CreatedAt:      1700000000000,
+		EndAt:          1700000060000,
+	})
+	if err != nil {
+		t.Fatalf("marshal initial meta: %v", err)
+	}
+
+	r := &fakeRedis{hget: map[string]interface{}{"sbx-zero": initial}}
+	p := &storeTimeoutProvider{store: NewStore(r)}
+	endAt, err := p.RefreshTimeout(context.Background(), "sbx-zero", 0)
+	if err != nil {
+		t.Fatalf("RefreshTimeout zero: %v", err)
+	}
+	if endAt <= 0 {
+		t.Fatalf("endAt should be set, got %d", endAt)
+	}
+
+	var meta SandboxLifecycleMeta
+	if err := json.Unmarshal(r.hget["sbx-zero"].([]byte), &meta); err != nil {
+		t.Fatalf("unmarshal stored meta: %v", err)
+	}
+	if meta.TimeoutSeconds != ImmediateExpireTimeoutSeconds {
+		t.Fatalf("timeout=0 should store %d, got %+v", ImmediateExpireTimeoutSeconds, meta)
+	}
+	if meta.EndAt != endAt {
+		t.Fatalf("EndAt = %d, want returned endAt %d", meta.EndAt, endAt)
+	}
+
+	endAt, err = p.RefreshTimeout(context.Background(), "sbx-zero", 30)
+	if err != nil {
+		t.Fatalf("RefreshTimeout positive: %v", err)
+	}
+	if err := json.Unmarshal(r.hget["sbx-zero"].([]byte), &meta); err != nil {
+		t.Fatalf("unmarshal positive meta: %v", err)
+	}
+	if meta.TimeoutSeconds != 30 || meta.TimeoutSeconds == ImmediateExpireTimeoutSeconds {
+		t.Fatalf("positive timeout should store original seconds, got %+v", meta)
+	}
+	if meta.EndAt != endAt {
+		t.Fatalf("positive EndAt = %d, want returned endAt %d", meta.EndAt, endAt)
 	}
 }
 
