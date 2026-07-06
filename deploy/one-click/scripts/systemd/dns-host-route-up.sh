@@ -14,6 +14,7 @@ require_cmd awk
 COREDNS_DIR="${TOOLBOX_ROOT}/coredns"
 DNS_MODE_FILE="${COREDNS_DIR}/host-dns-mode"
 DNS_IFACE_FILE="${COREDNS_DIR}/host-dns-interface"
+RESOLV_UPSTREAM_PATH="${COREDNS_DIR}/resolv.conf.upstream"
 DEFAULT_COREDNS_BIND_ADDR="${CUBE_PROXY_COREDNS_BIND_ADDR:-127.0.0.54}"
 RESOLVED_COREDNS_BIND_ADDR="${CUBE_PROXY_RESOLVED_DNS_ADDR:-169.254.254.53}"
 COREDNS_BIND_ADDR="${DEFAULT_COREDNS_BIND_ADDR}"
@@ -23,11 +24,25 @@ NM_CONF_DIR="/etc/NetworkManager/conf.d"
 NM_DNSMASQ_DIR="/etc/NetworkManager/dnsmasq.d"
 NM_MAIN_CONF="${NM_CONF_DIR}/90-cubeproxy-dns.conf"
 NM_DOMAIN_CONF="${NM_DNSMASQ_DIR}/90-cubeproxy-cube-app.conf"
-HOST_DNS_BACKEND="networkmanager-dnsmasq"
+STANDALONE_DNSMASQ_CONF="${COREDNS_DIR}/dnsmasq.conf"
+DNSMASQ_PID_FILE="${SYSTEMD_RUNTIME_DIR}/cube-proxy-dnsmasq.pid"
 
 if command -v resolvectl >/dev/null 2>&1; then
   HOST_DNS_BACKEND="systemd-resolved"
   COREDNS_BIND_ADDR="${RESOLVED_COREDNS_BIND_ADDR}"
+else
+  # systemd-resolved is unavailable, so choose how dnsmasq is managed. This is
+  # the only path where CUBE_PROXY_DNSMASQ_MODE applies; it is ignored on hosts
+  # that provide resolvectl.
+  #   networkmanager (default) -> NetworkManager spawns and owns the dnsmasq plugin
+  #   standalone               -> this script launches and manages dnsmasq directly
+  # Use standalone on hosts where NetworkManager initializes the dnsmasq plugin
+  # but never spawns the child (e.g. bonded interfaces managed via ifcfg + assume).
+  case "${CUBE_PROXY_DNSMASQ_MODE:-networkmanager}" in
+    networkmanager) HOST_DNS_BACKEND="networkmanager-dnsmasq" ;;
+    standalone) HOST_DNS_BACKEND="standalone-dnsmasq" ;;
+    *) die "unsupported CUBE_PROXY_DNSMASQ_MODE: ${CUBE_PROXY_DNSMASQ_MODE:-} (expected networkmanager or standalone)" ;;
+  esac
 fi
 
 networkmanager_available() {
@@ -57,23 +72,6 @@ ensure_resolved_link() {
 
   ip link set "${RESOLVED_LINK_NAME}" up
   ip addr replace "${RESOLVED_LINK_ADDR}" dev "${RESOLVED_LINK_NAME}"
-}
-
-# Wait until a UDP socket is bound on ip:port. Used after restarting
-# NetworkManager to confirm dnsmasq picked up the extended listen-address.
-wait_for_udp_listen() {
-  local ip="$1"
-  local port="$2"
-  local retries="${3:-30}"
-  local i
-  require_cmd ss
-  for ((i = 1; i <= retries; i++)); do
-    if ss -lnup "( sport = :${port} )" 2>/dev/null | grep -q -- "${ip}:${port}"; then
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
 }
 
 # Render /etc/resolv.conf so the dummy-link IP is the primary nameserver,
@@ -152,7 +150,7 @@ install_dnsmasq() {
     apt-get update >/dev/null
     DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq >/dev/null
   else
-    die "dnsmasq is required for NetworkManager fallback, and no supported package manager was found"
+    die "dnsmasq is required for the host DNS fallback, and no supported package manager was found"
   fi
 }
 
@@ -168,6 +166,33 @@ configure_with_resolved() {
   fi
   printf 'systemd-resolved\n' > "${DNS_MODE_FILE}"
   printf '%s\n' "${RESOLVED_LINK_NAME}" > "${DNS_IFACE_FILE}"
+}
+
+# Launch a dnsmasq instance we own directly, instead of relying on
+# NetworkManager's dnsmasq plugin. On hosts where every real interface is
+# externally managed (ifcfg + assume), NM initializes the plugin but never
+# spawns the dnsmasq child, so the bind on the dummy link never happens.
+start_standalone_dnsmasq() {
+  ensure_file "${RESOLV_UPSTREAM_PATH}"
+  ensure_systemd_runtime_dirs
+
+  # Explicitly point dnsmasq at the non-stub upstream snapshot coredns-start.sh
+  # already produced. Without resolv-file, dnsmasq would read /etc/resolv.conf,
+  # which we rewrite below to point at dnsmasq itself -- a resolution loop.
+  cat > "${STANDALONE_DNSMASQ_CONF}" <<EOF
+listen-address=127.0.0.1,${RESOLVED_COREDNS_BIND_ADDR}
+bind-interfaces
+server=/cube.app/${COREDNS_BIND_ADDR}#53
+resolv-file=${RESOLV_UPSTREAM_PATH}
+pid-file=${DNSMASQ_PID_FILE}
+EOF
+
+  if [[ -f "${DNSMASQ_PID_FILE}" ]]; then
+    stop_pid_with_timeout "$(<"${DNSMASQ_PID_FILE}")" 10 || true
+    rm -f "${DNSMASQ_PID_FILE}"
+  fi
+
+  dnsmasq --conf-file="${STANDALONE_DNSMASQ_CONF}"
 }
 
 configure_with_networkmanager() {
@@ -202,7 +227,7 @@ EOF
 
   systemctl restart NetworkManager >/dev/null
 
-  wait_for_udp_listen "${RESOLVED_COREDNS_BIND_ADDR}" 53 30 || \
+  wait_for_udp_port "${RESOLVED_COREDNS_BIND_ADDR}" 53 30 1 || \
     die "dnsmasq did not bind ${RESOLVED_COREDNS_BIND_ADDR}:53 after NetworkManager restart"
   # Keep the host on its original upstream DNS until CoreDNS is actually
   # listening. Otherwise a failed/slow CoreDNS start can strand docker pulls.
@@ -214,10 +239,47 @@ EOF
   printf '%s\n' "${RESOLVED_LINK_NAME}" > "${DNS_IFACE_FILE}"
 }
 
+configure_with_standalone_dnsmasq() {
+  install_dnsmasq
+
+  # Reuse the same dummy link the resolvectl path uses, so dnsmasq has a
+  # stable, non-loopback IP that Docker can hand to every container.
+  ensure_resolved_link
+
+  # Take /etc/resolv.conf out of NetworkManager's hands (rc-manager=unmanaged),
+  # so it does not overwrite the nameserver we set below with an interface's DNS.
+  # We no longer use NM's own dnsmasq, so drop dns=dnsmasq and the NM dnsmasq.d
+  # drop-in that a prior version installed.
+  if networkmanager_available; then
+    require_cmd systemctl
+    mkdir -p "${NM_CONF_DIR}"
+    cat > "${NM_MAIN_CONF}" <<EOF
+[main]
+rc-manager=unmanaged
+EOF
+    rm -f "${NM_DOMAIN_CONF}"
+    systemctl restart NetworkManager >/dev/null
+  fi
+
+  start_standalone_dnsmasq
+
+  wait_for_udp_port "${RESOLVED_COREDNS_BIND_ADDR}" 53 30 1 || \
+    die "standalone dnsmasq did not bind ${RESOLVED_COREDNS_BIND_ADDR}:53"
+  # Keep the host on its original upstream DNS until CoreDNS is actually
+  # listening. Otherwise a failed/slow CoreDNS start can strand docker pulls.
+  wait_for_udp_port "${COREDNS_BIND_ADDR}" 53 20 1 || \
+    die "coredns did not become ready on ${COREDNS_BIND_ADDR}:53; refusing to switch host resolv.conf"
+  write_host_resolv_conf "${RESOLVED_COREDNS_BIND_ADDR}"
+
+  printf 'standalone-dnsmasq\n' > "${DNS_MODE_FILE}"
+  printf '%s\n' "${RESOLVED_LINK_NAME}" > "${DNS_IFACE_FILE}"
+}
+
 ensure_dir "${COREDNS_DIR}"
 rm -f "${DNS_MODE_FILE}" "${DNS_IFACE_FILE}"
-if [[ "${HOST_DNS_BACKEND}" == "systemd-resolved" ]]; then
-  configure_with_resolved
-else
-  configure_with_networkmanager
-fi
+case "${HOST_DNS_BACKEND}" in
+  systemd-resolved) configure_with_resolved ;;
+  standalone-dnsmasq) configure_with_standalone_dnsmasq ;;
+  networkmanager-dnsmasq) configure_with_networkmanager ;;
+  *) die "unsupported host DNS backend: ${HOST_DNS_BACKEND}" ;;
+esac

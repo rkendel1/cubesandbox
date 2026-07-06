@@ -18,6 +18,8 @@ DEFAULT_COREDNS_BIND_ADDR="${CUBE_PROXY_COREDNS_BIND_ADDR:-127.0.0.54}"
 RESOLVED_COREDNS_BIND_ADDR="${CUBE_PROXY_RESOLVED_DNS_ADDR:-169.254.254.53}"
 NM_MAIN_CONF="/etc/NetworkManager/conf.d/90-cubeproxy-dns.conf"
 NM_DOMAIN_CONF="/etc/NetworkManager/dnsmasq.d/90-cubeproxy-cube-app.conf"
+STANDALONE_DNSMASQ_CONF="${COREDNS_DIR}/dnsmasq.conf"
+DNSMASQ_PID_FILE="${SYSTEMD_RUNTIME_DIR}/cube-proxy-dnsmasq.pid"
 
 networkmanager_available() {
   command -v systemctl >/dev/null 2>&1 || return 1
@@ -85,6 +87,11 @@ restore_non_stub_resolv_conf() {
     "/run/systemd/resolve/resolv.conf"
     "/run/NetworkManager/no-stub-resolv.conf"
     "/var/run/NetworkManager/no-stub-resolv.conf"
+    # Last resort for the standalone-dnsmasq path on hosts with no resolver
+    # manager: the upstream snapshot coredns-start.sh froze still holds the
+    # real non-stub nameservers, so recover /etc/resolv.conf from it instead
+    # of leaving it pointed at the dnsmasq stub we just stopped.
+    "${COREDNS_DIR}/resolv.conf.upstream"
   )
 
   if [[ -f /etc/resolv.conf ]]; then
@@ -112,6 +119,26 @@ case "${mode}" in
     if [[ -n "${iface}" ]] && command -v resolvectl >/dev/null 2>&1; then
       resolvectl revert "${iface}" >/dev/null 2>&1 || true
     fi
+    if [[ -n "${iface}" ]] && link_exists "${iface}" && link_is_dummy "${iface}"; then
+      ip link delete "${iface}" >/dev/null 2>&1 || true
+    fi
+    ;;
+  standalone-dnsmasq)
+    # Stop the dnsmasq instance we launched directly (not NM's plugin).
+    if [[ -f "${DNSMASQ_PID_FILE}" ]]; then
+      stop_pid_with_timeout "$(<"${DNSMASQ_PID_FILE}")" 10 || true
+    else
+      standalone_pid="$(first_pid_by_pattern "conf-file=${STANDALONE_DNSMASQ_CONF}" || true)"
+      if [[ -n "${standalone_pid}" ]]; then
+        stop_pid_with_timeout "${standalone_pid}" 10 || true
+      fi
+    fi
+    rm -f "${STANDALONE_DNSMASQ_CONF}" "${DNSMASQ_PID_FILE}"
+    rm -f "${NM_DOMAIN_CONF}" "${NM_MAIN_CONF}"
+    if networkmanager_available; then
+      systemctl restart NetworkManager >/dev/null 2>&1 || true
+    fi
+    restore_non_stub_resolv_conf
     if [[ -n "${iface}" ]] && link_exists "${iface}" && link_is_dummy "${iface}"; then
       ip link delete "${iface}" >/dev/null 2>&1 || true
     fi
