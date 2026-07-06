@@ -368,6 +368,154 @@ impl AsyncUtils {
         Ok(conn)
     }
 
+    pub async fn passfd_connect_many(
+        sandbox_id: &String,
+        peer_port: u32,
+        streams: &[(&str, std::os::unix::io::RawFd)],
+    ) -> CResult<(u32, u32, u32)> {
+        use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags};
+        use std::collections::HashMap;
+        use std::io::IoSlice;
+
+        if streams.is_empty() {
+            return Err("passfd stream list is empty".to_string());
+        }
+
+        let mut addr = PathBuf::from(VM_PATH);
+        addr.push(sandbox_id);
+        addr.push("cube.sock");
+
+        let stream = tokio::net::UnixStream::connect(addr)
+            .await
+            .map_err(|e| format!("Connect agent failed:{}", e))?;
+
+        let labels = streams
+            .iter()
+            .map(|(label, _)| *label)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let req = format!("passfd {} {}\n", peer_port, labels);
+        let fds = streams.iter().map(|(_, fd)| *fd).collect::<Vec<_>>();
+        let cmsg = ControlMessage::ScmRights(&fds);
+        let iov = [IoSlice::new(req.as_bytes())];
+
+        let raw_stream_fd = stream.as_raw_fd();
+        let _ = stream
+            .async_io(tokio::io::Interest::WRITABLE, || {
+                sendmsg::<()>(raw_stream_fd, &iov, &[cmsg], MsgFlags::empty(), None)
+                    .map_err(|e| std::io::Error::from_raw_os_error(e as i32))
+            })
+            .await
+            .map_err(|e| format!("sendmsg failed: {}", e))?;
+
+        let mut stream = stream;
+        let mut rsp = String::new();
+        let mut buf_slice = [0u8; 64];
+        while rsp.matches('\n').count() < streams.len() {
+            let len = tokio::io::AsyncReadExt::read(&mut stream, &mut buf_slice)
+                .await
+                .map_err(|e| format!("Recv connect rsp failed:{}", e))?;
+            if len == 0 {
+                return Err("passfd control socket closed before all streams connected".to_string());
+            }
+            rsp.push_str(
+                std::str::from_utf8(&buf_slice[..len])
+                    .map_err(|e| format!("passfd response invalid utf8:{}", e))?,
+            );
+        }
+
+        let mut ports = HashMap::new();
+        for line in rsp.lines() {
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next(), words.next()) {
+                (Some("OK"), Some(label), Some(port)) => {
+                    let port = port
+                        .parse::<u32>()
+                        .map_err(|e| format!("Parse passfd {} port failed: {}", label, e))?;
+                    ports.insert(label.to_string(), port);
+                }
+                _ => return Err(format!("Vsock connection error:{}", line)),
+            }
+        }
+
+        for (label, _) in streams {
+            if !ports.contains_key(*label) {
+                return Err(format!("missing passfd response for {}", label));
+            }
+        }
+
+        let stdin_port = ports.get("stdin").copied().unwrap_or(0);
+        let stdout_port = ports.get("stdout").copied().unwrap_or(0);
+        let stderr_port = ports.get("stderr").copied().unwrap_or(0);
+
+        Ok((stdin_port, stdout_port, stderr_port))
+    }
+
+    pub const PASSFD_LISTENER_PORT: u32 = 1027;
+
+    pub async fn setup_passfd_streams(
+        sandbox_id: &String,
+        stdin_path: &str,
+        stdout_path: &str,
+        stderr_path: &str,
+    ) -> CResult<(u32, u32, u32, Vec<tokio::task::JoinHandle<()>>)> {
+        use tokio::fs::OpenOptions;
+
+        let mut files = Vec::new();
+        let mut stream_fds = Vec::new();
+        let mut dummy_writer = None;
+
+        if !stdin_path.is_empty() {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(stdin_path)
+                .await
+                .map_err(|e| format!("open stdin error: {}", e))?;
+
+            dummy_writer = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(stdin_path)
+                .await
+                .ok();
+
+            stream_fds.push(("stdin", file.as_raw_fd()));
+            files.push(file);
+        }
+        if !stdout_path.is_empty() {
+            let file = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(stdout_path)
+                .await
+                .map_err(|e| format!("open stdout error: {}", e))?;
+            stream_fds.push(("stdout", file.as_raw_fd()));
+            files.push(file);
+        }
+        if !stderr_path.is_empty() {
+            let file = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(stderr_path)
+                .await
+                .map_err(|e| format!("open stderr error: {}", e))?;
+            stream_fds.push(("stderr", file.as_raw_fd()));
+            files.push(file);
+        }
+
+        if stream_fds.is_empty() {
+            return Ok((0, 0, 0, Vec::new()));
+        }
+
+        let (stdin_port, stdout_port, stderr_port) =
+            Self::passfd_connect_many(sandbox_id, Self::PASSFD_LISTENER_PORT, &stream_fds).await?;
+        drop(dummy_writer);
+        drop(files);
+
+        Ok((stdin_port, stdout_port, stderr_port, Vec::new()))
+    }
+
     pub async fn notify_snapshot_ret(sandbox_id: &String, snapshot: bool) -> CResult<()> {
         let addr = PathBuf::from("/tmp/health-check.sock");
         let msg = format!(
