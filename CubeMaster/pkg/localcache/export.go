@@ -84,6 +84,40 @@ func Init(ctx context.Context) error {
 	return nil
 }
 
+// InitInMemoryForTest initialises only the in-memory caches (node cache,
+// image/template-locality cache, template-node membership, per-cluster sorted
+// node lists). It does NOT touch the DB, Redis, or background goroutines, so it
+// is safe for cross-package unit tests (e.g. nodemeta) that exercise code paths
+// which call UpsertNode / SyncNodeTemplates without a full Init. Production code
+// MUST NOT call this.
+func InitInMemoryForTest() {
+	l.cache = cache.New(0, 0)
+	l.imageCache = cache.New(0, 0)
+	l.templateNodeCache = cache.New(0, 0)
+	l.sortedNodesByClusters = make(map[string]node.NodeList)
+	l.sortedNodesByClusters[constants.DefaultInstanceTypeName] = node.NodeList{}
+}
+
+// ResetInMemoryForTest clears the in-memory caches so Ready() reports false,
+// modelling the pre-Init state. It lets cross-package tests exercise the
+// not-ready code path (e.g. the initial nodemeta reload that must skip the
+// localcache sync). Production code MUST NOT call this.
+func ResetInMemoryForTest() {
+	l.cache = nil
+	l.imageCache = nil
+	l.templateNodeCache = nil
+	l.sortedNodesByClusters = nil
+}
+
+// Ready reports whether the in-memory caches have been initialised (via Init or
+// InitInMemoryForTest). Callers that may run before localcache.Init use this to
+// avoid touching a nil node cache. In particular nodemeta.Init() runs an initial
+// reload BEFORE localcache.Init in coreInit; that initial reload must not try to
+// sync into localcache (which localcache.Init repopulates from the DB anyway).
+func Ready() bool {
+	return l.cache != nil
+}
+
 func GetCacheItems() map[string]cache.Item {
 	return l.cache.Items()
 }
