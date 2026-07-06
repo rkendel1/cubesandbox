@@ -16,9 +16,9 @@ use crate::{
         ComponentVersionView, ControlPlaneVersionView, NodeComponentEntryView, NodeConditionView,
         NodeResourcesView, NodeVersionRowView, NodeView, ResumedSandbox, Sandbox, SandboxDetail,
         SandboxLogEntry, SandboxLogsV2Response, SandboxState, SandboxVolumeMount,
-        TemplateCompatAdoptResponseView, TemplateCompatMatrixView, TemplateCompatRowView,
-        TemplateCompatSummaryView, TemplateDetail, TemplateNodeCompatView, TemplateSummary,
-        VersionMatrixView,
+        TemplateAliasLookupResponse, TemplateCompatAdoptResponseView, TemplateCompatMatrixView,
+        TemplateCompatRowView, TemplateCompatSummaryView, TemplateDetail, TemplateNodeCompatView,
+        TemplateSummary, VersionMatrixView,
     },
 };
 
@@ -58,6 +58,7 @@ impl Modify for SecurityAddon {
         handlers::cluster::get_node,
         handlers::templates::list_templates,
         handlers::templates::get_template,
+        handlers::templates::get_template_by_alias,
         handlers::templates::template_compat,
         handlers::templates::adopt_template_compat_baseline,
         handlers::sandboxes::list_sandboxes_v2,
@@ -83,6 +84,7 @@ impl Modify for SecurityAddon {
         VersionMatrixView,
         TemplateSummary,
         TemplateDetail,
+        TemplateAliasLookupResponse,
         TemplateCompatSummaryView,
         TemplateNodeCompatView,
         TemplateCompatRowView,

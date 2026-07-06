@@ -294,6 +294,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /templates/aliases/{alias}:
+    get:
+      tags:
+      - handlers::templates
+      operationId: get_template_by_alias
+      parameters:
+      - name: alias
+        in: path
+        description: Template alias
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Template alias lookup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateAliasLookupResponse'
+        '400':
+          description: Invalid alias
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: Template alias not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '500':
+          description: Unexpected backend error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /templates/compat:
     get:
       tags:
@@ -942,6 +979,16 @@ components:
           type: string
         path:
           type: string
+    TemplateAliasLookupResponse:
+      type: object
+      required:
+      - templateID
+      - public
+      properties:
+        public:
+          type: boolean
+        templateID:
+          type: string
     TemplateCompatAdoptResponseView:
       type: object
       required:
@@ -1010,33 +1057,54 @@ components:
       description: Detailed template response (GET /templates/:id).
       required:
       - templateID
+      - public
       - status
       - replicas
+      - aliases
+      - names
       properties:
+        aliases:
+          type: array
+          items:
+            type: string
+          description: Deprecated E2B aliases of the template.
         allowInternetAccess:
           type:
           - boolean
           - 'null'
           description: Whether public internet access is allowed for sandboxes from this template.
         createRequest: {}
+        createdAt:
+          type:
+          - string
+          - 'null'
+        instanceType:
+          type:
+          - string
+          - 'null'
         jobID:
           type:
           - string
           - 'null'
           description: Latest create/rebuild job id for the template.
-        instanceType:
-          type:
-          - string
-          - 'null'
         lastError:
           type:
           - string
           - 'null'
+        names:
+          type: array
+          items:
+            type: string
+          description: |-
+            E2B template names. CubeSandbox has no namespace model, so this mirrors
+            the stable alias when one is configured.
         networkType:
           type:
           - string
           - 'null'
           description: Network type used when the template was created, e.g. "tap".
+        public:
+          type: boolean
         replicas:
           type: array
           items: {}
@@ -1091,8 +1159,16 @@ components:
       description: Summary row returned by GET /templates.
       required:
       - templateID
+      - public
       - status
+      - aliases
+      - names
       properties:
+        aliases:
+          type: array
+          items:
+            type: string
+          description: Deprecated E2B aliases of the template.
         createdAt:
           type:
           - string
@@ -1105,10 +1181,24 @@ components:
           type:
           - string
           - 'null'
+        jobID:
+          type:
+          - string
+          - 'null'
+          description: Latest create/rebuild job id for the template.
         lastError:
           type:
           - string
           - 'null'
+        names:
+          type: array
+          items:
+            type: string
+          description: |-
+            E2B template names. CubeSandbox has no namespace model, so this mirrors
+            the stable alias when one is configured.
+        public:
+          type: boolean
         status:
           type: string
         templateID:
@@ -1117,11 +1207,6 @@ components:
           type:
           - string
           - 'null'
-        jobID:
-          type:
-          - string
-          - 'null'
-          description: Latest create/rebuild job id for the template.
     VersionMatrixView:
       type: object
       description: Full node x component version matrix.
