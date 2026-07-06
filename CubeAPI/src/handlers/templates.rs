@@ -16,7 +16,8 @@ use crate::{
     error::{AppError, AppResult},
     models::{
         ApiError, CreateTemplateRequest, ListTemplatesQuery, RebuildTemplateRequest,
-        TemplateCompatAdoptResponseView, TemplateCompatMatrixView, TemplateDetail, TemplateSummary,
+        TemplateAliasLookupResponse, TemplateCompatAdoptResponseView, TemplateCompatMatrixView,
+        TemplateDetail, TemplateSummary,
     },
     state::AppState,
 };
@@ -61,6 +62,33 @@ pub async fn get_template(
 ) -> AppResult<impl IntoResponse> {
     let detail = state.services.templates.get_template(&template_id).await?;
     Ok((StatusCode::OK, Json(detail)))
+}
+
+// ─── GET /templates/aliases/:alias ───────────────────────────────────────────
+
+#[utoipa::path(
+    get,
+    path = "/templates/aliases/{alias}",
+    params(
+        ("alias" = String, Path, description = "Template alias")
+    ),
+    responses(
+        (status = 200, description = "Template alias lookup", body = TemplateAliasLookupResponse),
+        (status = 400, description = "Invalid alias", body = ApiError),
+        (status = 404, description = "Template alias not found", body = ApiError),
+        (status = 500, description = "Unexpected backend error", body = ApiError)
+    )
+)]
+pub async fn get_template_by_alias(
+    State(state): State<AppState>,
+    Path(alias): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    let out = state
+        .services
+        .templates
+        .get_template_by_alias(&alias)
+        .await?;
+    Ok((StatusCode::OK, Json(out)))
 }
 
 // ─── GET /templates/compat ────────────────────────────────────────────────────

@@ -1679,6 +1679,8 @@ pub struct TemplateSummaryItem {
     #[serde(default)]
     pub last_error: String,
     #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub image_info: String,
@@ -1717,6 +1719,10 @@ pub struct TemplateResponse {
     pub last_error: String,
     #[serde(default)]
     pub job_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub created_at: String,
     /// Opaque replica list (node placement). Left as raw JSON to avoid
     /// coupling to CubeMaster-internal types.
     #[serde(default)]
@@ -1840,6 +1846,9 @@ pub struct CreateTemplateFromImageReq {
     /// Writable layer size, e.g. "1G".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub writable_layer_size: Option<String>,
+    /// Human-readable stable template alias.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     /// Ports exposed by the container.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposed_ports: Option<Vec<u16>>,
@@ -2195,6 +2204,7 @@ pub struct VersionMatrixResponse {
 mod tests {
     use super::{
         non_empty_str, validate_path_segment, CubeMasterError, GetSandboxResponse, SandboxInfo,
+        TemplateResponse, TemplateSummaryItem,
     };
 
     #[test]
@@ -2301,6 +2311,33 @@ mod tests {
             serde_json::from_value(payload).expect("sandbox info should deserialize aliases");
         assert_eq!(info.cpu_count, 4);
         assert_eq!(info.memory_mb, 4096);
+    }
+
+    #[test]
+    fn template_summary_item_deserializes_display_name() {
+        let item: TemplateSummaryItem = serde_json::from_value(serde_json::json!({
+            "template_id": "tpl-1",
+            "display_name": "stable-python",
+            "status": "ready"
+        }))
+        .expect("summary should deserialize");
+
+        assert_eq!(item.display_name, "stable-python");
+    }
+
+    #[test]
+    fn template_response_deserializes_display_name() {
+        let resp: TemplateResponse = serde_json::from_value(serde_json::json!({
+            "ret": {"ret_code": 0, "ret_msg": "success"},
+            "template_id": "tpl-1",
+            "display_name": "stable-python",
+            "created_at": "2026-07-06T00:00:00Z",
+            "status": "ready"
+        }))
+        .expect("response should deserialize");
+
+        assert_eq!(resp.display_name, "stable-python");
+        assert_eq!(resp.created_at, "2026-07-06T00:00:00Z");
     }
 
     #[test]
